@@ -78,10 +78,14 @@ jobs:
 
       # Keep in sync with "homeassistant" in hacs.json. Entity snapshots depend
       # on the registry format of the pinned release, so they are skipped here.
+      # Home Assistant does not pin its transitive dependencies in the package
+      # metadata, so resolve them as of the release date (the day after the
+      # release); newer majors of e.g. habluetooth break its test helpers.
       - name: "Install minimum-version test dependencies"
         run: |
           uv venv --python 3.14
-          uv pip install pytest-homeassistant==2026.11.0 pytest-cov
+          uv pip install --exclude-newer 2026-11-06 \
+            pytest-homeassistant==2026.11.0 pytest-cov
 
       - name: "Run tests"
         run: |
@@ -91,10 +95,11 @@ jobs:
       - name: "Smoke test"
         run: .venv/bin/python -I scripts/smoke_test.py
 
-  test-beta:
-    name: "Smoke test HA beta"
+  test-next:
+    name: "Test HA next (pre-release)"
     runs-on: ubuntu-latest
-    # Early warning for breaking changes in the next Home Assistant release.
+    # Early warning for breaking changes in the next Home Assistant release
+    # (2027.1). Not a gate: it may fail on upstream changes.
     continue-on-error: true
     permissions:
       contents: read
@@ -107,12 +112,28 @@ jobs:
         with:
           enable-cache: true
 
-      - name: "Install the latest Home Assistant pre-release"
+      # Bump the lower bound once the next release is stable and a new beta
+      # cycle starts. Until the first beta is published nothing resolves, and
+      # the remaining steps are skipped.
+      - name: "Install the next Home Assistant pre-release"
+        id: install
         run: |
           uv venv --python 3.14
-          uv pip install --prerelease allow homeassistant
+          if uv pip install --prerelease allow \
+              "pytest-homeassistant>=2027.1.0b0" pytest-cov; then
+            uv pip list | grep -iE '^(homeassistant|pytest-homeassistant) '
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No Home Assistant 2027.1 pre-release is published yet"
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: "Run tests"
+        if: steps.install.outputs.available == 'true'
+        run: .venv/bin/pytest --durations=10 -p no:cacheprovider --ignore=tests/test_entities.py --cov-fail-under=0
 
       - name: "Smoke test"
+        if: steps.install.outputs.available == 'true'
         run: .venv/bin/python -I scripts/smoke_test.py
 
   hassfest:
